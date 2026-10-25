@@ -159,15 +159,39 @@ def parse_javob_format(content: str):
     logger.info(f"[SPLIT] javob-parser found {len(out)} questions")
     return out
 
+def _is_valid(q) -> bool:
+    try:
+        n = len(q.get("options") or [])
+        if not (q.get("question") and n >= 2):
+            return False
+        if q.get("correct_answer") is not None:
+            return 0 <= q["correct_answer"] < n
+        ca = q.get("correct_answers") or []
+        return bool(ca) and all(0 <= i < n for i in ca)
+    except Exception:
+        return False
+
 
 def parse_best(content: str, correct_marker: str = "#"):
-    """Run the javob parser and the original QuizSplitter; keep whichever finds more."""
-    mine = parse_javob_format(content)
+    """Keep the parser that yields the most USABLE questions; ties keep the earlier one."""
+    candidates = [("javob", parse_javob_format(content))]
     try:
         from handlers.quiz_splitter import QuizSplitter
-        theirs = QuizSplitter.parse_quiz_file(content, correct_marker) or []
+        candidates.append(("quiz_splitter", QuizSplitter.parse_quiz_file(content, correct_marker) or []))
     except Exception as e:
         logger.error(f"[SPLIT] QuizSplitter failed: {e}")
-        theirs = []
-    logger.info(f"[SPLIT] parsers: javob={len(mine)} quiz_splitter={len(theirs)}")
-    return mine if len(mine) >= len(theirs) else theirs
+        candidates.append(("quiz_splitter", []))
+    try:
+        from handlers.attestation_parser import AttestationParser
+        candidates.append(("attestation", AttestationParser.parse(content, correct_marker) or []))
+    except Exception as e:
+        logger.error(f"[SPLIT] AttestationParser failed: {e}")
+        candidates.append(("attestation", []))
+
+    scored = [(sum(1 for q in qs if _is_valid(q)), len(qs), name, qs) for name, qs in candidates]
+    logger.info("[SPLIT] parsers (valid/total): " + ", ".join(f"{n}={v}/{t}" for v, t, n, _ in scored))
+    best = scored[0]
+    for cand in scored[1:]:
+        if (cand[0], cand[1]) > (best[0], best[1]):   # strictly better only
+            best = cand
+    return best[3]
