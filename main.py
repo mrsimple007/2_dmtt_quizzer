@@ -1,3 +1,17 @@
+def _limit_malloc_arenas() -> None:
+    """Same as MALLOC_ARENA_MAX=2, without a Railway variable: fewer glibc arenas, so freed
+    memory goes back to the OS instead of keeping RSS (and the bill) at its peak. Linux only;
+    an explicit MALLOC_ARENA_MAX in the environment wins. Must run before other imports."""
+    import ctypes, os, sys
+    if not sys.platform.startswith("linux") or os.getenv("MALLOC_ARENA_MAX"):
+        return
+    try:
+        ctypes.CDLL("libc.so.6").mallopt(-8, 2)     # M_ARENA_MAX = -8
+    except Exception:
+        pass
+
+
+_limit_malloc_arenas()
 from email.mime import application
 from handlers.main_commands import admin_daily_command, admin_monthly_command, admin_update_groups
 from src.imports import *

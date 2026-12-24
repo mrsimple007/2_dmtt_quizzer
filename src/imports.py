@@ -31,7 +31,19 @@ from telegram.ext import (
 from telegram.constants import ParseMode
 
 from supabase import create_client, Client
-import google.generativeai as genai
+from google import genai                      # google-genai (google-generativeai is deprecated)
+from google.genai import types as genai_types
+
+# One client per API key, reused. The old SDK's genai.configure() set the key globally, so calls
+# running at the same time on different keys could use each other's key.
+_genai_clients: Dict[str, "genai.Client"] = {}
+
+
+def gemini_client(api_key: str) -> "genai.Client":
+    client = _genai_clients.get(api_key)
+    if client is None:
+        client = _genai_clients[api_key] = genai.Client(api_key=api_key)
+    return client
 
 from src.prompts_summarize import *
 from src.quiz_service import *
@@ -266,14 +278,13 @@ async def safe_gemini_call(
         loop = asyncio.get_event_loop()
         
         def _sync_call():
-            genai.configure(api_key=api_key)
-            model = genai.GenerativeModel(model_name)
-            response = model.generate_content(
-                prompt,
-                generation_config=genai.types.GenerationConfig(
-                    temperature=DEFAULT_TEMPERATURE,
-                )
+            response = gemini_client(api_key).models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(temperature=DEFAULT_TEMPERATURE),
             )
+            if not response.text:   # blocked or empty: the old SDK raised here, so the caller retries
+                raise ValueError("empty Gemini response")
             return response.text
         
         try:
@@ -392,34 +403,6 @@ def generate_content_with_retry(prompt: str, max_attempts: int = None) -> Option
     )
 
 
-async def async_get_llm_with_retry(max_attempts: int = None):
-    """Get LLM instance with retry logic (kept for backward compatibility)"""
-    # This is tricky - we can't really return an LLM with sticky routing
-    # Just get a random healthy key and return an LLM with it
-    # (langchain imported lazily)
-    from langchain_google_genai import ChatGoogleGenerativeAI
-    api_key, key_num = get_api_key_for_user(user_id=None)
-    
-    try:
-        os.environ["GOOGLE_API_KEY"] = api_key
-        llm = ChatGoogleGenerativeAI(
-            model=random.choice(GEMINI_MODELS),
-            temperature=DEFAULT_TEMPERATURE,
-            max_retries=0
-        )
-        logger.info(f"Created LLM with key {key_num}")
-        return llm
-    except Exception as e:
-        logger.error(f"Failed to create LLM: {e}")
-        return None
-
-
-def get_llm_with_retry(max_attempts: int = None):
-    """Sync wrapper for get_llm_with_retry"""
-    loop = asyncio.get_event_loop()
-    return loop.run_until_complete(async_get_llm_with_retry(max_attempts))
-
-
 def invoke_llm_with_retry(prompt: str, max_attempts: int = None) -> Optional[str]:
     """Sync wrapper for invoke with retry"""
     loop = asyncio.get_event_loop()
@@ -431,32 +414,6 @@ def invoke_llm_with_retry(prompt: str, max_attempts: int = None) -> Optional[str
 async def async_invoke_llm_with_retry(prompt: str, max_attempts: int = None) -> Optional[str]:
     """Async invoke with retry"""
     return await async_generate_content_with_retry(prompt, user_id=None, max_attempts=max_attempts or 10)
-
-
-# Kept for backward compatibility
-def get_gemini_with_key(api_key: str, model_name: str):
-    """Create a fresh Gemini model with specific API key and model"""
-    try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel(model_name)
-        logger.info(f"Created Gemini model '{model_name}' with key ending: ...{api_key[-4:]}")
-        return model
-    except Exception as e:
-        logger.error(f"Failed to create model '{model_name}' with key ...{api_key[-4:]}: {e}")
-        return None
-
-
-def get_llm_with_key(api_key):
-    """Original function - kept for backward compatibility with LangChain"""
-    if not api_key or not api_key.strip():
-        raise ValueError("API key is empty or None")
-    os.environ["GOOGLE_API_KEY"] = api_key
-    from langchain_google_genai import ChatGoogleGenerativeAI
-    return ChatGoogleGenerativeAI(
-        model=GEMINI_MODEL,
-        temperature=0.7,
-        max_retries=0
-    )
 
 
 def get_quota_status() -> Dict:
